@@ -13,6 +13,7 @@ app.use((req, res, next) => {
 });
 
 app.use('/auth', require('./src/routes/auth'));
+app.use('/posts', require('./src/routes/posts'));
 
 app.get('/', async (req, res) => {
   try {
