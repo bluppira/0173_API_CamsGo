@@ -1,20 +1,22 @@
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const pool = require('../config/db');
+const { DOMAIN, isValidCampusEmail, isValidPassword } = require('../utils/validators');
 require('dotenv').config();
 
 // ===== PEMBUAT TOKEN =====
-// Access token berumur 15 menit, refresh token 7 hari
 const makeAccessToken = (user) =>
   jwt.sign({ id: user.id, role: user.role }, process.env.JWT_SECRET, { expiresIn: '15m' });
 
 const makeRefreshToken = (user) =>
   jwt.sign({ id: user.id }, process.env.JWT_REFRESH_SECRET, { expiresIn: '7d' });
 
-// Bentuk data user yang dikirim ke aplikasi (key "nama" dipertahankan agar Android tidak berubah)
-const publicUser = (u) => ({ id: u.id, nama: u.full_name, email: u.email, role: u.role });
+// Data user yang dikirim ke aplikasi (sesuai kolom USER di SRS)
+const publicUser = (u) => ({
+  id: u.id, nama: u.full_name, email: u.email, role: u.role, nickname: u.nickname
+});
 
-// Membuat sepasang token, menyimpan refresh token ke database, lalu menyusun respons
+// Membuat sepasang token dan menyimpan refresh token
 async function issueSession(user) {
   const accessToken = makeAccessToken(user);
   const refreshToken = makeRefreshToken(user);
@@ -26,35 +28,40 @@ async function issueSession(user) {
   return { accessToken, refreshToken, user: publicUser(user) };
 }
 
-// ===== AKTIVASI AKUN (login pertama): menggantikan register + OTP =====
+// "safira.dwi.ft24" -> "Safira Dwi" (bagian yang berisi angka dibuang)
+function nameFromEmail(localPart) {
+  const words = localPart.split('.').filter((w) => w && !/\d/.test(w));
+  const name = words.map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+  return name || localPart;
+}
+
+// ===== AKTIVASI AKUN (login pertama), REQ-AUTH-1 =====
 exports.activate = async (req, res) => {
   try {
-    const { nama, email, password } = req.body;
-    if (!nama || !email || !password)
-      return res.status(400).json({ error: 'Nama, email, dan password wajib diisi' });
-    if (password.length < 6)
-      return res.status(400).json({ error: 'Password minimal 6 karakter' });
+    const email = (req.body.email || '').trim().toLowerCase();
+    const password = req.body.password || '';
 
-    // Hanya email kampus yang boleh (mencegah akun anonim)
-    const domain = process.env.ALLOWED_EMAIL_DOMAIN;
-    const mail = email.trim().toLowerCase();
-    if (!mail.endsWith('@' + domain))
-      return res.status(400).json({ error: `Gunakan email kampus (@${domain})` });
+    if (!isValidCampusEmail(email))
+      return res.status(400).json({
+        error: `Email tidak valid. Gunakan email kampus tanpa simbol (contoh: nama.nim@${DOMAIN})`
+      });
+    if (!isValidPassword(password))
+      return res.status(400).json({ error: 'Password 6–64 karakter, hanya huruf dan angka' });
 
-    const exists = await pool.query('SELECT id FROM users WHERE email = $1', [mail]);
+    const exists = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
     if (exists.rows.length > 0)
-      return res.status(409).json({ error: 'Email sudah diaktivasi, silakan masuk' });
+      return res.status(409).json({ error: 'Akun sudah aktif, silakan masuk' });
 
-    // Password disimpan dalam bentuk hash, tidak pernah dalam teks asli
+    // Nama dan nama panggilan diambil dari email, tidak diisi pengguna
+    const local = email.split('@')[0];
     const hash = await bcrypt.hash(password, 10);
     const created = await pool.query(
-      `INSERT INTO users (full_name, email, password_hash, is_verified)
-       VALUES ($1, $2, $3, TRUE)
-       RETURNING id, full_name, email, role`,
-      [nama.trim(), mail, hash]
+      `INSERT INTO users (full_name, nickname, email, password_hash, is_verified)
+       VALUES ($1, $2, $3, $4, TRUE)
+       RETURNING id, full_name, nickname, email, role`,
+      [nameFromEmail(local), local, email, hash]
     );
 
-    // Akun langsung aktif dan pengguna otomatis masuk
     res.status(201).json(await issueSession(created.rows[0]));
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -64,10 +71,15 @@ exports.activate = async (req, res) => {
 // ===== LOGIN =====
 exports.login = async (req, res) => {
   try {
-    const { email, password } = req.body;
-    const r = await pool.query('SELECT * FROM users WHERE email = $1', [(email || '').trim().toLowerCase()]);
+    const email = (req.body.email || '').trim().toLowerCase();
+    const password = req.body.password || '';
+
+    if (!isValidCampusEmail(email))
+      return res.status(400).json({ error: 'Format email tidak valid' });
+
+    const r = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
     const user = r.rows[0];
-    if (!user || !(await bcrypt.compare(password || '', user.password_hash)))
+    if (!user || !(await bcrypt.compare(password, user.password_hash)))
       return res.status(401).json({ error: 'Email atau password salah' });
     if (!user.is_active)
       return res.status(403).json({ error: 'Akun dinonaktifkan oleh admin' });
@@ -78,7 +90,7 @@ exports.login = async (req, res) => {
   }
 };
 
-// ===== REFRESH: minta access token baru memakai refresh token =====
+// ===== REFRESH TOKEN =====
 exports.refresh = async (req, res) => {
   try {
     const { refreshToken } = req.body;
@@ -109,7 +121,7 @@ exports.refresh = async (req, res) => {
   }
 };
 
-// ===== LOGOUT: mencabut refresh token =====
+// ===== LOGOUT =====
 exports.logout = async (req, res) => {
   try {
     const { refreshToken } = req.body;
