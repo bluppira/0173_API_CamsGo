@@ -1,3 +1,10 @@
+/*
+ * File    : server.js
+ * Fungsi  : Titik masuk REST API CamsGo (Express).
+ * Isi     : Middleware (CORS, JSON, log request), route:
+ *           /auth, /posts (+ /posts/:id/comments), /comments, /todos,
+ *           / (cek server dan database), /users/me (data pengguna login).
+ */
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
@@ -7,14 +14,20 @@ const verifyToken = require('./src/middleware/auth');
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+// Mencatat setiap request yang masuk (memudahkan cek koneksi dari aplikasi)
 app.use((req, res, next) => {
   console.log(new Date().toLocaleTimeString(), req.method, req.url);
   next();
 });
 
+// ----- Route fitur -----
 app.use('/auth', require('./src/routes/auth'));
-app.use('/posts', require('./src/routes/posts'));
+app.use('/posts', require('./src/routes/posts'));        // termasuk /posts/:id/comments
+app.use('/comments', require('./src/routes/comments'));  // ubah dan hapus komentar
+app.use('/todos', require('./src/routes/todos'));
 
+// ----- Cek server dan koneksi database -----
 app.get('/', async (req, res) => {
   try {
     const result = await pool.query('SELECT NOW()');
@@ -24,6 +37,7 @@ app.get('/', async (req, res) => {
   }
 });
 
+// ----- Data pengguna yang sedang login -----
 app.get('/users/me', verifyToken, async (req, res) => {
   try {
     const r = await pool.query(
